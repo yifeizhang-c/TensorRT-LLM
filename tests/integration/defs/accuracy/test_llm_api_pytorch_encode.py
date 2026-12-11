@@ -162,7 +162,7 @@ class TestEncoderEncode(LlmapiAccuracyTestHarness):
     @pytest.mark.parametrize("graph_kwargs", ENCODER_CUDA_GRAPH_CONFIGS)
     @pytest.mark.parametrize("model_name,model_path", CLASSIFICATION_MODELS)
     def test_encoder_encode_matches_huggingface_classification(
-        self, model_name, model_path, graph_kwargs
+        self, model_name, model_path, graph_kwargs, graph_replays
     ):
         """Encoder classification heads: direct tensor compare on pooled logits.
 
@@ -185,7 +185,12 @@ class TestEncoderEncode(LlmapiAccuracyTestHarness):
         cgc = None if graph_kwargs is None else EncodeCudaGraphConfig(**graph_kwargs)
 
         with LLM(model_path, encode_only=True, dtype=llm_dtype, cuda_graph_config=cgc) as llm:
+            replays_before = len(graph_replays)
             outs = llm.encode(PROMPTS)
+            if cgc is not None:
+                assert len(graph_replays) > replays_before, (
+                    f"[{model_name}] encode() did not replay"
+                )
             raw = llm.encode(PROMPTS, return_raw_logits=True) if cgc is None else None
 
         tokenizer = AutoTokenizer.from_pretrained(model_path)
@@ -207,7 +212,9 @@ class TestEncoderEncode(LlmapiAccuracyTestHarness):
             torch.testing.assert_close(raw.cpu().float(), hf_logits, rtol=1.5e-2, atol=1.5e-2)
 
     @pytest.mark.parametrize("model_name,model_path", CLASSIFICATION_MODELS)
-    def test_encoder_encode_with_token_type_ids_matches_huggingface(self, model_name, model_path):
+    def test_encoder_encode_with_token_type_ids_matches_huggingface(
+        self, model_name, model_path, graph_replays
+    ):
         """Verify token_type_ids propagate through encoder CUDA graph replay.
 
         All-zero token_type_ids equal BERT's internal default (`forward`
@@ -257,8 +264,16 @@ class TestEncoderEncode(LlmapiAccuracyTestHarness):
         packed_zero = torch.zeros_like(packed_nonzero)
 
         with LLM(model_path, encode_only=True, dtype=llm_dtype, cuda_graph_config=cgc) as llm:
+            replays_before = len(graph_replays)
             outs_nonzero = llm.encode(PROMPTS, token_type_ids=packed_nonzero)
+            assert len(graph_replays) > replays_before, (
+                f"[{model_name}] nonzero segments did not replay"
+            )
+            replays_before = len(graph_replays)
             outs_zero = llm.encode(PROMPTS, token_type_ids=packed_zero)
+            assert len(graph_replays) > replays_before, (
+                f"[{model_name}] zero segments did not replay"
+            )
 
         tllm_nonzero = torch.stack([o.logits.cpu().float() for o in outs_nonzero])
         tllm_zero = torch.stack([o.logits.cpu().float() for o in outs_zero])
@@ -296,7 +311,9 @@ class TestEncoderEncode(LlmapiAccuracyTestHarness):
         torch.testing.assert_close(tllm_nonzero, hf_logits, rtol=1.5e-2, atol=1.5e-2)
 
     @pytest.mark.parametrize("model_name,model_path", CLASSIFICATION_MODELS)
-    def test_encoder_encode_cuda_graph_matches_eager_logits(self, model_name, model_path):
+    def test_encoder_encode_cuda_graph_matches_eager_logits(
+        self, model_name, model_path, graph_replays
+    ):
         """Tight numerical bound: graph replay must reproduce eager logits.
 
         This test compares graph output to eager output on the same model with a much
@@ -313,7 +330,9 @@ class TestEncoderEncode(LlmapiAccuracyTestHarness):
             enable_padding=True,
         )
         with LLM(model_path, encode_only=True, dtype=llm_dtype, cuda_graph_config=cgc) as llm_graph:
+            replays_before = len(graph_replays)
             graph_outs = llm_graph.encode(PROMPTS)
+            assert len(graph_replays) > replays_before, f"[{model_name}] encode() did not replay"
 
         eager = torch.stack([o.logits.cpu() for o in eager_outs])
         graph = torch.stack([o.logits.cpu() for o in graph_outs])
@@ -633,7 +652,9 @@ class TestDecoderEncode(LlmapiAccuracyTestHarness):
 
     @pytest.mark.threadleak(enabled=False)
     @pytest.mark.parametrize("model_name,model_path", DECODER_MODELS)
-    def test_decoder_encode_cuda_graph_matches_eager_logits(self, model_name, model_path):
+    def test_decoder_encode_cuda_graph_matches_eager_logits(
+        self, model_name, model_path, graph_replays
+    ):
         """Tight numerical bound: decoder single-prefill graph replay must reproduce eager logits."""
         _, llm_dtype = _resolve_checkpoint_dtype(model_path)
 
@@ -647,7 +668,9 @@ class TestDecoderEncode(LlmapiAccuracyTestHarness):
             enable_padding=True,
         )
         with LLM(model_path, encode_only=True, dtype=llm_dtype, cuda_graph_config=cgc) as llm_graph:
+            replays_before = len(graph_replays)
             graph_outs = llm_graph.encode(self.PROMPTS)
+            assert len(graph_replays) > replays_before, f"[{model_name}] encode() did not replay"
 
         eager = torch.stack([o.logits.cpu() for o in eager_outs])
         graph = torch.stack([o.logits.cpu() for o in graph_outs])
